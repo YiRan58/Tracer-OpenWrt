@@ -1,0 +1,192 @@
+﻿#requires -RunAsAdministrator
+<#
+.SYNOPSIS
+    Windows Hyper-V 一键部署 OpenWrt 旁路网关并自动安装 Tracer
+.EXAMPLE
+    Set-ExecutionPolicy Bypass -Scope Process -Force; .\deploy-openwrt.ps1
+#>
+
+# ================= 配置参数区 =================
+$VMName       = "OpenWrt"
+$SwitchName   = "Bridge"
+$VHDXPath     = "D:\VM\openwrt.vhdx"   # 修改为你实际的 OpenWrt vhdx 路径
+$MemoryBytes  = 1024MB                  # 1GB 内存
+$CPUCount     = 4                       # 分配 vCPU 核数（建议 >= 2）
+
+# 留空则自动识别当前主路由网段（主路由 .1，OpenWrt 设为 .2）
+$MainGateway  = ""                      # 例如 "192.168.1.1"
+$TargetLanIP  = ""                      # 例如 "192.168.1.2"
+$DnsServers   = "223.5.5.5 1.1.1.1"
+
+# Tracer 安装源（国内推荐保留 GH_PROXY 加速，直连 GitHub 可设为空 ""）
+$GhProxy      = "https://ghfast.top/"
+$InstallShUrl = "https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/openwrt-install.sh"
+# ==============================================
+
+$ErrorActionPreference = "Stop"
+
+if (-not (Test-Path $VHDXPath)) {
+    Write-Error "未找到 VHDX 镜像文件: $VHDXPath，请修改 `$VHDXPath 后重试。"
+    exit 1
+}
+
+# 1. 自动识别物理有线网卡与当前主路由网关
+$DefaultRoute = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -AddressFamily IPv4 |
+    Sort-Object RouteMetric | Select-Object -First 1
+
+if (-not $MainGateway -and $DefaultRoute) {
+    $MainGateway = $DefaultRoute.NextHop
+}
+if (-not $MainGateway -or $MainGateway -eq "0.0.0.0") {
+    $MainGateway = "192.168.1.1"
+}
+if (-not $TargetLanIP) {
+    $parts = $MainGateway.Split('.')
+    if ($parts.Length -eq 4) {
+        $TargetLanIP = "$($parts[0]).$($parts[1]).$($parts[2]).2"
+    } else {
+        $TargetLanIP = "192.168.1.2"
+    }
+}
+
+$NetAdapter = Get-NetAdapter | Where-Object {
+    $_.Status -eq 'Up' -and $_.Virtual -eq $false -and $_.PhysicalMediaType -match '802\.3|Ethernet'
+} | Select-Object -First 1
+
+if (-not $NetAdapter) {
+    $NetAdapter = Get-NetAdapter | Where-Object { $_.Status -eq 'Up' -and $_.Virtual -eq $false } | Select-Object -First 1
+    if ($NetAdapter) {
+        Write-Warning "未检测到有线网卡，将回退使用: $($NetAdapter.Name)。如为无线网卡，旁路转发性能可能受限。"
+    }
+}
+if (-not $NetAdapter) {
+    Write-Error "未找到可用的物理网卡，请检查网络连接！"
+    exit 1
+}
+Write-Host "检测到物理网卡: $($NetAdapter.Name) | 主路由: $MainGateway | OpenWrt 目标 IP: $TargetLanIP" -ForegroundColor Green
+
+# 2. 创建外部虚拟交换机 (Bridge) 并关闭 RSC/LSO 卸载
+if (-not (Get-VMSwitch -Name $SwitchName -ErrorAction SilentlyContinue)) {
+    Write-Host "正在创建外部虚拟交换机 [$SwitchName]..." -ForegroundColor Cyan
+    New-VMSwitch -Name $SwitchName -NetAdapterName $NetAdapter.Name -AllowManagementOS $true | Out-Null
+    Start-Sleep -Seconds 3
+} else {
+    Write-Host "虚拟交换机 [$SwitchName] 已存在，跳过创建。" -ForegroundColor Yellow
+}
+
+Write-Host "正在优化网络卸载参数 (禁用 SoftwareRsc / RSC / LSO)..." -ForegroundColor Cyan
+Set-VMSwitch -Name $SwitchName -EnableSoftwareRsc $false -ErrorAction SilentlyContinue
+Disable-NetAdapterRsc -Name "*" -ErrorAction SilentlyContinue
+Disable-NetAdapterLso -Name "*" -ErrorAction SilentlyContinue
+
+# 3. 检查同名旧虚拟机
+if (Get-VM -Name $VMName -ErrorAction SilentlyContinue) {
+    Write-Warning "检测到已存在虚拟机 [$VMName]，脚本终止以避免覆盖。"
+    exit 1
+}
+
+# 4. 创建第二代虚拟机并绑定 COM1 串口管道用于自动注入网络配置
+Write-Host "正在创建虚拟机 [$VMName]..." -ForegroundColor Cyan
+New-VM -Name $VMName -MemoryStartupBytes $MemoryBytes -VHDPath $VHDXPath -Generation 2 -SwitchName $SwitchName | Out-Null
+Set-VMProcessor -VMName $VMName -Count $CPUCount
+Set-VMMemory -VMName $VMName -DynamicMemoryEnabled $false
+Set-VMFirmware -VMName $VMName -EnableSecureBoot Off
+Set-VM -Name $VMName -AutomaticStartAction Start -AutomaticStartDelay 10
+
+$PipeName = "$VMName-com1"
+Set-VMComPort -VMName $VMName -Number 1 -Path "\\.\pipe\$PipeName"
+
+# 5. 启动虚拟机并等待系统跑码就绪
+Write-Host "正在启动 [$VMName]，等待系统初始化 (约 18 秒)..." -ForegroundColor Green
+Start-VM -Name $VMName
+Start-Sleep -Seconds 18
+
+# 6. 通过 Hyper-V COM1 串口自动注入旁路网关网络配置（避免刚启动与主路由 192.168.1.1 冲突）
+$InitCmd = @"
+
+cat << 'EOF' > /tmp/init_gateway.sh
+#!/bin/sh
+uci set network.lan.proto='static'
+uci set network.lan.ipaddr='$TargetLanIP'
+uci set network.lan.netmask='255.255.255.0'
+uci set network.lan.gateway='$MainGateway'
+uci delete network.lan.dns >/dev/null 2>&1 || true
+for d in $DnsServers; do uci add_list network.lan.dns="`$d"; done
+uci commit network
+uci set dhcp.lan.ignore='1'
+uci set dhcp.@dnsmasq[0].rebind_protection='0' >/dev/null 2>&1 || true
+uci commit dhcp
+uci set firewall.@defaults[0].synflood_protect='0'
+uci set firewall.@defaults[0].flow_offloading='0' >/dev/null 2>&1 || true
+uci set firewall.@defaults[0].flow_offloading_hw='0' >/dev/null 2>&1 || true
+uci set firewall.@zone[0].input='ACCEPT'
+uci set firewall.@zone[0].output='ACCEPT'
+uci set firewall.@zone[0].forward='ACCEPT'
+uci set firewall.@zone[0].masq='1'
+uci commit firewall
+/etc/init.d/network restart
+/etc/init.d/dnsmasq restart
+/etc/init.d/firewall restart
+EOF
+sh /tmp/init_gateway.sh && rm -f /tmp/init_gateway.sh
+"@ -replace "`r`n", "`n"
+
+$ComInjected = $false
+try {
+    Write-Host "正在通过 COM1 串口自动配置 OpenWrt 旁路网关 ($TargetLanIP)..." -ForegroundColor Cyan
+    $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", $PipeName, [System.IO.Pipes.PipeDirection]::InOut)
+    $pipe.Connect(5000)
+    $writer = New-Object System.IO.StreamWriter($pipe, [System.Text.Encoding]::ASCII)
+    $writer.AutoFlush = $true
+    $writer.Write("`n`n")
+    Start-Sleep -Milliseconds 800
+    foreach ($line in ($InitCmd -split "`n")) {
+        $writer.Write($line + "`n")
+        Start-Sleep -Milliseconds 60
+    }
+    Start-Sleep -Seconds 2
+    $writer.Dispose()
+    $pipe.Dispose()
+    $ComInjected = $true
+} catch {
+    Write-Warning "COM1 串口自动注入未就绪: $_"
+}
+
+# 7. 等待目标 IP 的 SSH 22 端口就绪
+Write-Host "等待 OpenWrt ($TargetLanIP:22) 网络就绪..." -ForegroundColor Cyan
+$Ready = $false
+for ($i = 0; $i -lt 20; $i++) {
+    try {
+        $tcp = New-Object System.Net.Sockets.TcpClient
+        $ar = $tcp.BeginConnect($TargetLanIP, 22, $null, $null)
+        if ($ar.AsyncWaitHandle.WaitOne(1000) -and $tcp.Connected) {
+            $tcp.Close()
+            $Ready = $true
+            break
+        }
+        $tcp.Close()
+    } catch {}
+    Start-Sleep -Seconds 1
+}
+
+if (-not $Ready) {
+    Write-Warning "未能自动连接到 ${TargetLanIP}:22。如果该 OpenWrt 镜像未开启串口控制台，请打开 Hyper-V 虚拟机连接窗口，回车后执行："
+    Write-Host "curl -fsSL ${GhProxy}https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/init-gateway.sh | LAN_IP=$TargetLanIP GW_IP=$MainGateway sh" -ForegroundColor Yellow
+    Read-Host "在控制台配置完网络后，按回车继续自动安装 Tracer"
+}
+
+# 8. 通过 SSH 一键安装 Tracer
+Write-Host "正在通过 SSH 向 $TargetLanIP 安装并启动 Tracer..." -ForegroundColor Cyan
+$RemoteInstallCmd = "curl -fsSL ${GhProxy}${InstallShUrl} | GH_PROXY=${GhProxy} sh"
+ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "root@$TargetLanIP" $RemoteInstallCmd
+
+if ($LASTEXITCODE -eq 0) {
+    Write-Host "`n=========================================================" -ForegroundColor Green
+    Write-Host "  Hyper-V OpenWrt + Tracer 一键部署完成！" -ForegroundColor Green
+    Write-Host "  1. 请手动将本机网卡默认网关与 DNS 改为: $TargetLanIP" -ForegroundColor Yellow
+    Write-Host "  2. 浏览器打开管理界面激活卡密: http://${TargetLanIP}:12700" -ForegroundColor Cyan
+    Write-Host "  3. SOCKS5 代理地址: ${TargetLanIP}:1200" -ForegroundColor Cyan
+    Write-Host "=========================================================" -ForegroundColor Green
+} else {
+    Write-Warning "SSH 自动安装 Tracer 返回错误码 $LASTEXITCODE，请检查 SSH 密码或网络连通性后手动执行：`n  $RemoteInstallCmd"
+}

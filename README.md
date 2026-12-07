@@ -36,12 +36,21 @@ curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/YiRan58/Tracer-O
 
 ---
 
-## 三、 Windows Hyper-V 一键部署 OpenWrt 虚拟机
+## 三、 Windows Hyper-V 全自动一键部署（建机 + 旁路网关 + Tracer）
 
-使用管理员 PowerShell 运行 [scripts/hyperv-openwrt.ps1](scripts/hyperv-openwrt.ps1)（需提前准备 OpenWrt `vhdx` 镜像）：
-- 自动优先选择**物理有线网卡**创建外部交换机 `Bridge`；
-- 自动关闭 `SoftwareRsc`、`RSC` 与 `LSO` 硬件卸载，解决宿主机与虚拟机互传降速问题；
-- 默认分配 4 核 vCPU、1GB 固定内存并关闭安全启动。
+使用管理员 PowerShell 下载并运行 [scripts/deploy-openwrt.ps1](scripts/deploy-openwrt.ps1)（需提前准备 OpenWrt `vhdx` 镜像）：
+
+```powershell
+Set-ExecutionPolicy Bypass -Scope Process -Force; .\deploy-openwrt.ps1
+```
+
+脚本会自动完成：
+1. 自动识别物理有线网卡，创建 `Bridge` 交换机并关闭 `SoftwareRsc` / `RSC` / `LSO`（彻底解决宿主机降速问题）；
+2. 创建 4 核 vCPU、1GB 固定内存的 Hyper-V 第二代虚拟机并启动；
+3. 自动通过 COM1 串口写入旁路网关配置（静态 IP、主路由网关、关闭 DHCP 与流加速）；
+4. 自动通过 SSH 一键拉取并启动 Tracer。
+
+最后你只需要手动将本机网卡的默认网关与 DNS 改为软路由 IP（如 `192.168.1.2`），打开 `http://192.168.1.2:12700` 激活卡密即可。
 
 > **注意**：部分游戏反作弊驱动与宿主机开启 Hyper-V 冲突。如需在玩游戏的同一台机器之外部署，建议将 OpenWrt 跑在独立旁路设备或局域网其他主机上。
 
