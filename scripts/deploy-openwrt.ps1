@@ -9,7 +9,7 @@
 # ================= 配置参数区 =================
 $VMName       = "OpenWrt"
 $SwitchName   = "Bridge"
-$VHDXPath     = "D:\VM\openwrt.vhdx"   # 修改为你实际的 OpenWrt vhdx 路径
+$VHDXPath     = ""                      # 留空默认放到 D:\VM\openwrt.vhdx（无D盘则 C:\VM\openwrt.vhdx），不存在时自动从 GitHub 下载
 $MemoryBytes  = 1024MB                  # 1GB 内存
 $CPUCount     = 4                       # 分配 vCPU 核数（建议 >= 2）
 
@@ -18,16 +18,39 @@ $MainGateway  = ""                      # 例如 "192.168.1.1"
 $TargetLanIP  = ""                      # 例如 "192.168.1.2"
 $DnsServers   = "223.5.5.5 1.1.1.1"
 
-# Tracer 安装源（国内推荐保留 GH_PROXY 加速，直连 GitHub 可设为空 ""）
+# Tracer 与镜像下载源（国内推荐保留 GH_PROXY 加速，直连 GitHub 可设为空 ""）
 $GhProxy      = "https://ghfast.top/"
 $InstallShUrl = "https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/openwrt-install.sh"
+$VhdxZipUrl   = "https://github.com/YiRan58/Tracer-OpenWrt/releases/latest/download/openwrt-x86-64.vhdx.zip"
 # ==============================================
 
 $ErrorActionPreference = "Stop"
 
+if (-not $VHDXPath) {
+    $drive = if (Test-Path "D:\") { "D:" } else { "C:" }
+    $VHDXPath = "$drive\VM\openwrt.vhdx"
+}
+
 if (-not (Test-Path $VHDXPath)) {
-    Write-Error "未找到 VHDX 镜像文件: $VHDXPath，请修改 `$VHDXPath 后重试。"
-    exit 1
+    $vmDir = Split-Path -Parent $VHDXPath
+    New-Item -ItemType Directory -Force -Path $vmDir | Out-Null
+    $zipFile = Join-Path $env:TEMP "openwrt-x86-64.vhdx.zip"
+    $dlUrl = "${GhProxy}${VhdxZipUrl}"
+    Write-Host "本地未找到镜像 ($VHDXPath)，正在从 GitHub 下载 OpenWrt 镜像..." -ForegroundColor Cyan
+    Write-Host "下载地址: $dlUrl" -ForegroundColor DarkGray
+    Invoke-WebRequest -Uri $dlUrl -OutFile $zipFile -UseBasicParsing
+    Write-Host "正在解压镜像到 $vmDir ..." -ForegroundColor Cyan
+    $extractTmp = Join-Path $env:TEMP "openwrt_vhdx_extract"
+    if (Test-Path $extractTmp) { Remove-Item $extractTmp -Recurse -Force }
+    Expand-Archive -Path $zipFile -DestinationPath $extractTmp -Force
+    $vhdxFound = Get-ChildItem -Path $extractTmp -Filter *.vhdx -Recurse | Select-Object -First 1
+    if (-not $vhdxFound) {
+        Write-Error "压缩包内未找到 .vhdx 文件！"
+        exit 1
+    }
+    Move-Item $vhdxFound.FullName $VHDXPath -Force
+    Remove-Item $zipFile, $extractTmp -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Host "OpenWrt 镜像已就绪: $VHDXPath" -ForegroundColor Green
 }
 
 # 1. 自动识别物理有线网卡与当前主路由网关

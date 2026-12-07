@@ -36,19 +36,20 @@ curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/YiRan58/Tracer-O
 
 ---
 
-## 三、 Windows Hyper-V 全自动一键部署（建机 + 旁路网关 + Tracer）
+## 三、 Windows Hyper-V 全自动一键部署（自动下镜像 + 建机 + 旁路网关 + Tracer）
 
-使用管理员 PowerShell 下载并运行 [scripts/deploy-openwrt.ps1](scripts/deploy-openwrt.ps1)（需提前准备 OpenWrt `vhdx` 镜像）：
+使用管理员 PowerShell 直接运行下面一条命令（**连 OpenWrt 镜像都会自动下载解压，无需手动准备文件**）：
 
 ```powershell
-Set-ExecutionPolicy Bypass -Scope Process -Force; .\deploy-openwrt.ps1
+Set-ExecutionPolicy Bypass -Scope Process -Force; irm https://ghfast.top/https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/deploy-openwrt.ps1 | iex
 ```
 
 脚本会自动完成：
-1. 自动识别物理有线网卡，创建 `Bridge` 交换机并关闭 `SoftwareRsc` / `RSC` / `LSO`（彻底解决宿主机降速问题）；
-2. 创建 4 核 vCPU、1GB 固定内存的 Hyper-V 第二代虚拟机并启动；
-3. 自动通过 COM1 串口写入旁路网关配置（静态 IP、主路由网关、关闭 DHCP 与流加速）；
-4. 自动通过 SSH 一键拉取并启动 Tracer。
+1. 自动下载并解压 OpenWrt 24.10.4 `vhdx` 镜像（至 `D:\VM\openwrt.vhdx` 或 `C:\VM\openwrt.vhdx`）；
+2. 自动识别物理有线网卡，创建 `Bridge` 交换机并关闭 `SoftwareRsc` / `RSC` / `LSO`（彻底解决宿主机降速问题）；
+3. 创建 4 核 vCPU、1GB 固定内存的 Hyper-V 第二代虚拟机并启动；
+4. 自动通过 COM1 串口写入旁路网关配置（静态 IP、主路由网关、关闭 DHCP 与流加速）；
+5. 自动通过 SSH 一键拉取并启动 Tracer。
 
 最后你只需要手动将本机网卡的默认网关与 DNS 改为软路由 IP（如 `192.168.1.2`），打开 `http://192.168.1.2:12700` 激活卡密即可。
 
