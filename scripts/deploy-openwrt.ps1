@@ -73,8 +73,24 @@ if (-not $MainGateway -or $MainGateway -eq "0.0.0.0") {
 if (-not $TargetLanIP) {
     $parts = $MainGateway.Split('.')
     if ($parts.Length -eq 4) {
-        $TargetLanIP = "$($parts[0]).$($parts[1]).$($parts[2]).2"
-    } else {
+        $prefix = "$($parts[0]).$($parts[1]).$($parts[2])"
+        $pinger = New-Object System.Net.NetworkInformation.Ping
+        for ($hostOctet = 2; $hostOctet -le 250; $hostOctet++) {
+            $candidate = "$prefix.$hostOctet"
+            if ($candidate -eq $MainGateway) { continue }
+            $inUse = $false
+            try {
+                if ($pinger.Send($candidate, 300).Status -eq 'Success') { $inUse = $true }
+            } catch {}
+            if (-not $inUse) {
+                $TargetLanIP = $candidate
+                break
+            }
+            Write-Host "局域网 IP $candidate 已被占用，自动顺延检测下一个..." -ForegroundColor Yellow
+        }
+        $pinger.Dispose()
+    }
+    if (-not $TargetLanIP) {
         $TargetLanIP = "192.168.1.2"
     }
 }
