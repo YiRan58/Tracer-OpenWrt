@@ -1,10 +1,16 @@
-﻿#requires -RunAsAdministrator
 <#
 .SYNOPSIS
     Windows Hyper-V 一键部署 OpenWrt 旁路网关并自动安装 Tracer
 .EXAMPLE
-    Set-ExecutionPolicy Bypass -Scope Process -Force; .\deploy-openwrt.ps1
+    Set-ExecutionPolicy Bypass -Scope Process -Force; irm https://ghfast.top/https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/deploy-openwrt.ps1 | iex
 #>
+
+$ProgressPreference = 'SilentlyContinue'
+$isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin) {
+    Write-Error "请使用【管理员身份】打开 PowerShell 再运行本脚本！"
+    return
+}
 
 # ================= 配置参数区 =================
 $VMName       = "OpenWrt"
