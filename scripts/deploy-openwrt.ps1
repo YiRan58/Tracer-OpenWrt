@@ -183,7 +183,7 @@ try {
 }
 
 # 7. 等待目标 IP 的 SSH 22 端口就绪
-Write-Host "等待 OpenWrt ($TargetLanIP:22) 网络就绪..." -ForegroundColor Cyan
+Write-Host "等待 OpenWrt (${TargetLanIP}:22) 网络就绪..." -ForegroundColor Cyan
 $Ready = $false
 for ($i = 0; $i -lt 20; $i++) {
     try {
@@ -205,16 +205,19 @@ if (-not $Ready) {
     Read-Host "在控制台配置完网络后，按回车继续自动安装 Tracer"
 }
 
-# 8. 由宿主机下载安装包与安装脚本后 scp 上传至 OpenWrt 执行（不依赖 OpenWrt 内置 curl/HTTPS 证书）
+# 8. 由宿主机下载安装包与安装脚本后通过 SSH 管道写入 OpenWrt 执行（兼容所有 Windows OpenSSH 版本，不依赖 scp -O 或 OpenWrt curl）
 Write-Host "正在宿主机下载 Tracer 安装包并推送至 $TargetLanIP ..." -ForegroundColor Cyan
 $localBin = Join-Path $env:TEMP "tracer-linux-amd64"
 $localSh  = Join-Path $env:TEMP "openwrt-install.sh"
 Invoke-WebRequest -Uri "${GhProxy}${TracerBinUrl}" -OutFile $localBin -UseBasicParsing
 Invoke-WebRequest -Uri "${GhProxy}${InstallShUrl}" -OutFile $localSh -UseBasicParsing
-# 确保安装脚本为 LF 换行
 [System.IO.File]::WriteAllText($localSh, ([System.IO.File]::ReadAllText($localSh) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
 
-scp -O -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $localBin $localSh "root@${TargetLanIP}:/tmp/"
+$sshOpts = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+cmd /c "type `"$localBin`" | ssh $sshOpts root@$TargetLanIP `"cat > /tmp/tracer-linux-amd64`""
+if ($LASTEXITCODE -ne 0) { Write-Error "推送二进制失败"; return }
+cmd /c "type `"$localSh`" | ssh $sshOpts root@$TargetLanIP `"cat > /tmp/openwrt-install.sh`""
+if ($LASTEXITCODE -ne 0) { Write-Error "推送安装脚本失败"; return }
 Remove-Item $localBin, $localSh -Force -ErrorAction SilentlyContinue
 
 ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "root@$TargetLanIP" "sh /tmp/openwrt-install.sh /tmp/tracer-linux-amd64 && rm -f /tmp/openwrt-install.sh /tmp/tracer-linux-amd64"
