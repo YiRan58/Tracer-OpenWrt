@@ -21,6 +21,7 @@ $DnsServers   = "223.5.5.5 1.1.1.1"
 # Tracer 与镜像下载源（国内推荐保留 GH_PROXY 加速，直连 GitHub 可设为空 ""）
 $GhProxy      = "https://ghfast.top/"
 $InstallShUrl = "https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/openwrt-install.sh"
+$TracerBinUrl = "https://github.com/YiRan58/Tracer-OpenWrt/releases/latest/download/tracer-linux-amd64"
 $VhdxZipUrl   = "https://github.com/YiRan58/Tracer-OpenWrt/releases/latest/download/openwrt-x86-64.vhdx.zip"
 # ==============================================
 
@@ -198,10 +199,19 @@ if (-not $Ready) {
     Read-Host "在控制台配置完网络后，按回车继续自动安装 Tracer"
 }
 
-# 8. 通过 SSH 一键安装 Tracer
-Write-Host "正在通过 SSH 向 $TargetLanIP 安装并启动 Tracer..." -ForegroundColor Cyan
-$RemoteInstallCmd = "curl -fsSL ${GhProxy}${InstallShUrl} | GH_PROXY=${GhProxy} sh"
-ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "root@$TargetLanIP" $RemoteInstallCmd
+# 8. 由宿主机下载安装包与安装脚本后 scp 上传至 OpenWrt 执行（不依赖 OpenWrt 内置 curl/HTTPS 证书）
+Write-Host "正在宿主机下载 Tracer 安装包并推送至 $TargetLanIP ..." -ForegroundColor Cyan
+$localBin = Join-Path $env:TEMP "tracer-linux-amd64"
+$localSh  = Join-Path $env:TEMP "openwrt-install.sh"
+Invoke-WebRequest -Uri "${GhProxy}${TracerBinUrl}" -OutFile $localBin -UseBasicParsing
+Invoke-WebRequest -Uri "${GhProxy}${InstallShUrl}" -OutFile $localSh -UseBasicParsing
+# 确保安装脚本为 LF 换行
+[System.IO.File]::WriteAllText($localSh, ([System.IO.File]::ReadAllText($localSh) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
+
+scp -O -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null $localBin $localSh "root@${TargetLanIP}:/tmp/"
+Remove-Item $localBin, $localSh -Force -ErrorAction SilentlyContinue
+
+ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "root@$TargetLanIP" "sh /tmp/openwrt-install.sh /tmp/tracer-linux-amd64 && rm -f /tmp/openwrt-install.sh /tmp/tracer-linux-amd64"
 
 if ($LASTEXITCODE -eq 0) {
     Write-Host "`n=========================================================" -ForegroundColor Green
@@ -211,5 +221,5 @@ if ($LASTEXITCODE -eq 0) {
     Write-Host "  3. SOCKS5 代理地址: ${TargetLanIP}:1200" -ForegroundColor Cyan
     Write-Host "=========================================================" -ForegroundColor Green
 } else {
-    Write-Warning "SSH 自动安装 Tracer 返回错误码 $LASTEXITCODE，请检查 SSH 密码或网络连通性后手动执行：`n  $RemoteInstallCmd"
+    Write-Warning "自动安装 Tracer 返回错误码 $LASTEXITCODE，请检查 SSH 连通性。"
 }
