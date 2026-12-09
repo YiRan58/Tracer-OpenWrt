@@ -139,6 +139,30 @@ Set-VMMemory -VMName $VMName -DynamicMemoryEnabled $false
 Set-VMFirmware -VMName $VMName -EnableSecureBoot Off
 Set-VM -Name $VMName -AutomaticStartAction Start -AutomaticStartDelay 10 -AutomaticStopAction ShutDown -CheckpointType Disabled
 
+# 分配不与宿主机及现有虚拟机冲突的静态 MAC（02:15:5D:... 本地管理单播地址，避开 Hyper-V 动态 MAC 池 00:15:5D 撞车）
+$usedMacs = @{}
+Get-NetAdapter -ErrorAction SilentlyContinue | ForEach-Object {
+    if ($_.MacAddress) { $usedMacs[($_.MacAddress -replace '[-:]', '').ToUpper()] = $true }
+}
+Get-VMNetworkAdapter -All -ErrorAction SilentlyContinue | ForEach-Object {
+    if ($_.MacAddress) { $usedMacs[($_.MacAddress -replace '[-:]', '').ToUpper()] = $true }
+}
+$staticMac = $null
+for ($try = 0; $try -lt 32; $try++) {
+    $b1 = Get-Random -Minimum 0 -Maximum 256
+    $b2 = Get-Random -Minimum 0 -Maximum 256
+    $b3 = Get-Random -Minimum 0 -Maximum 256
+    $cand = ("02155D{0:X2}{1:X2}{2:X2}" -f $b1, $b2, $b3)
+    if (-not $usedMacs.ContainsKey($cand)) {
+        $staticMac = $cand
+        break
+    }
+}
+if ($staticMac) {
+    Set-VMNetworkAdapter -VMName $VMName -StaticMacAddress $staticMac
+    Write-Host "已分配防冲突静态 MAC: $staticMac" -ForegroundColor Cyan
+}
+
 $PipeName = "$VMName-com1"
 Set-VMComPort -VMName $VMName -Number 1 -Path "\\.\pipe\$PipeName"
 
