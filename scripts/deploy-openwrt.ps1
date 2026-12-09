@@ -137,7 +137,7 @@ New-VM -Name $VMName -MemoryStartupBytes $MemoryBytes -VHDPath $VHDXPath -Genera
 Set-VMProcessor -VMName $VMName -Count $CPUCount
 Set-VMMemory -VMName $VMName -DynamicMemoryEnabled $false
 Set-VMFirmware -VMName $VMName -EnableSecureBoot Off
-Set-VM -Name $VMName -AutomaticStartAction Start -AutomaticStartDelay 10
+Set-VM -Name $VMName -AutomaticStartAction Start -AutomaticStartDelay 10 -AutomaticStopAction ShutDown -CheckpointType Disabled
 
 $PipeName = "$VMName-com1"
 Set-VMComPort -VMName $VMName -Number 1 -Path "\\.\pipe\$PipeName"
