@@ -57,7 +57,17 @@ Set-ExecutionPolicy Bypass -Scope Process -Force; irm https://ghfast.top/https:/
 
 ---
 
-## 四、 常用运维命令
+## 四、 一键更新已安装的 Tracer（保留配置与授权）
+
+在 Windows PowerShell 执行下面一条命令，即可自动下载最新版 Tracer 推送到现有 OpenWrt 并重启服务（自动保留 `/etc/tracer/` 下的卡密授权与配置）：
+
+```powershell
+Set-ExecutionPolicy Bypass -Scope Process -Force; irm https://ghfast.top/https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/update-tracer.ps1 | iex
+```
+
+---
+
+## 五、 常用运维命令
 
 ```sh
 # 启停/重启 Tracer
