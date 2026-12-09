@@ -12,6 +12,75 @@ if (-not $isAdmin) {
     return
 }
 
+function Download-WithProgress {
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$OutFile,
+        [string]$Label = "下载中"
+    )
+    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+    $req = [System.Net.HttpWebRequest]::Create($Url)
+    $req.Method = "GET"
+    $req.Timeout = 30000
+    $req.UserAgent = "Tracer-OpenWrt-Installer/1.0"
+    $resp = $req.GetResponse()
+    try {
+        $total = $resp.ContentLength
+        $inStream = $resp.GetResponseStream()
+        $outStream = [System.IO.File]::Create($OutFile)
+        try {
+            $buf = New-Object byte[] 65536
+            $downloaded = [long]0
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            $lastTick = [long]-250
+            $lastBytes = [long]0
+            $speedText = "0 KB/s"
+            while (($read = $inStream.Read($buf, 0, $buf.Length)) -gt 0) {
+                $outStream.Write($buf, 0, $read)
+                $downloaded += $read
+                $ms = $sw.ElapsedMilliseconds
+                if ($ms - $lastTick -ge 250) {
+                    $dt = ($ms - $lastTick) / 1000.0
+                    if ($dt -gt 0) {
+                        $bps = ($downloaded - $lastBytes) / $dt
+                        if ($bps -ge 1048576) {
+                            $speedText = ("{0:N2} MB/s" -f ($bps / 1048576.0))
+                        } else {
+                            $speedText = ("{0:N0} KB/s" -f ($bps / 1024.0))
+                        }
+                    }
+                    $lastTick = $ms
+                    $lastBytes = $downloaded
+                    $dlMB = $downloaded / 1048576.0
+                    if ($total -gt 0) {
+                        $totMB = $total / 1048576.0
+                        $pct = [Math]::Min(100, ($downloaded * 100.0) / $total)
+                        $fill = [int][Math]::Floor($pct / 5)
+                        $bar = ("#" * $fill) + ("-" * (20 - $fill))
+                        Write-Host ("`r{0}: [{1}] {2,5:N1}% ({3:N2}/{4:N2} MB) | {5}   " -f $Label, $bar, $pct, $dlMB, $totMB, $speedText) -NoNewline -ForegroundColor Cyan
+                    } else {
+                        Write-Host ("`r{0}: 已下载 {1:N2} MB | {2}   " -f $Label, $dlMB, $speedText) -NoNewline -ForegroundColor Cyan
+                    }
+                }
+            }
+            $elapsedSec = [Math]::Max(0.01, $sw.Elapsed.TotalSeconds)
+            $avgBps = $downloaded / $elapsedSec
+            $avgText = if ($avgBps -ge 1048576) { "{0:N2} MB/s" -f ($avgBps / 1048576.0) } else { "{0:N0} KB/s" -f ($avgBps / 1024.0) }
+            $dlMB = $downloaded / 1048576.0
+            if ($total -gt 0) {
+                $totMB = $total / 1048576.0
+                Write-Host ("`r{0}: [####################] 100.0% ({1:N2}/{2:N2} MB) | 均速 {3}   " -f $Label, $dlMB, $totMB, $avgText) -ForegroundColor Green
+            } else {
+                Write-Host ("`r{0}: 完成 ({1:N2} MB) | 均速 {2}   " -f $Label, $dlMB, $avgText) -ForegroundColor Green
+            }
+        } finally {
+            $outStream.Dispose()
+        }
+    } finally {
+        $resp.Dispose()
+    }
+}
+
 # ================= 配置参数区 =================
 $VMName       = "OpenWrt"
 $SwitchName   = "Bridge"
@@ -45,7 +114,7 @@ if (-not (Test-Path $VHDXPath)) {
     $dlUrl = "${GhProxy}${VhdxZipUrl}"
     Write-Host "本地未找到镜像 ($VHDXPath)，正在从 GitHub 下载 OpenWrt 镜像..." -ForegroundColor Cyan
     Write-Host "下载地址: $dlUrl" -ForegroundColor DarkGray
-    Invoke-WebRequest -Uri $dlUrl -OutFile $zipFile -UseBasicParsing
+    Download-WithProgress -Url $dlUrl -OutFile $zipFile -Label "OpenWrt镜像"
     Write-Host "正在解压镜像到 $vmDir ..." -ForegroundColor Cyan
     $extractTmp = Join-Path $env:TEMP "openwrt_vhdx_extract"
     if (Test-Path $extractTmp) { Remove-Item $extractTmp -Recurse -Force }
@@ -249,8 +318,8 @@ if (-not $Ready) {
 Write-Host "正在宿主机下载 Tracer 安装包并推送至 $TargetLanIP ..." -ForegroundColor Cyan
 $localBin = Join-Path $env:TEMP "tracer-linux-amd64"
 $localSh  = Join-Path $env:TEMP "openwrt-install.sh"
-Invoke-WebRequest -Uri "${GhProxy}${TracerBinUrl}" -OutFile $localBin -UseBasicParsing
-Invoke-WebRequest -Uri "${GhProxy}${InstallShUrl}" -OutFile $localSh -UseBasicParsing
+Download-WithProgress -Url "${GhProxy}${TracerBinUrl}" -OutFile $localBin -Label "Tracer程序"
+Download-WithProgress -Url "${GhProxy}${InstallShUrl}" -OutFile $localSh -Label "安装脚本"
 [System.IO.File]::WriteAllText($localSh, ([System.IO.File]::ReadAllText($localSh) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
 
 $sshOpts = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
