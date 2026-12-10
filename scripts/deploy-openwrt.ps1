@@ -21,7 +21,8 @@ function Download-WithProgress {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $req = [System.Net.HttpWebRequest]::Create($Url)
     $req.Method = "GET"
-    $req.Timeout = 30000
+    $req.Timeout = 8000
+    $req.ReadWriteTimeout = 15000
     $req.UserAgent = "Tracer-OpenWrt-Installer/1.0"
     $resp = $req.GetResponse()
     try {
@@ -93,11 +94,42 @@ $MainGateway  = ""                      # 例如 "192.168.1.1"
 $TargetLanIP  = ""                      # 例如 "192.168.1.2"
 $DnsServers   = "223.5.5.5 1.1.1.1"
 
-# Tracer 与镜像下载源（国内推荐保留 GH_PROXY 加速，直连 GitHub 可设为空 ""）
-$GhProxy      = "https://ghfast.top/"
+# Tracer 与镜像下载源（支持多镜像自动切换，"" 表示直连 GitHub）
+$GhProxies    = @("https://ghfast.top/", "https://gh-proxy.com/", "https://ghproxy.net/", "")
+$script:PreferredProxy = $null
 $InstallShUrl = "https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/openwrt-install.sh"
 $TracerBinUrl = "https://github.com/YiRan58/Tracer-OpenWrt/releases/latest/download/tracer-linux-amd64"
 $VhdxZipUrl   = "https://github.com/YiRan58/Tracer-OpenWrt/releases/latest/download/openwrt-x86-64.vhdx.zip"
+
+function Download-WithFallback {
+    param(
+        [Parameter(Mandatory = $true)][string]$RawUrl,
+        [Parameter(Mandatory = $true)][string]$OutFile,
+        [string]$Label = "下载中"
+    )
+    $candidates = @()
+    if ($null -ne $script:PreferredProxy) {
+        $candidates += $script:PreferredProxy
+    }
+    foreach ($p in $GhProxies) {
+        if ($candidates -notcontains $p) { $candidates += $p }
+    }
+    $lastErr = $null
+    foreach ($proxy in $candidates) {
+        $url = "${proxy}${RawUrl}"
+        $tag = if ($proxy) { $proxy.TrimEnd('/') } else { "GitHub直连" }
+        try {
+            Download-WithProgress -Url $url -OutFile $OutFile -Label "$Label ($tag)"
+            $script:PreferredProxy = $proxy
+            return
+        } catch {
+            $lastErr = $_
+            Write-Host "`n[$tag] 下载失败，自动切换下一个源..." -ForegroundColor Yellow
+            Remove-Item $OutFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+    throw "所有下载源均失败: $lastErr"
+}
 # ==============================================
 
 $ErrorActionPreference = "Stop"
@@ -111,10 +143,8 @@ if (-not (Test-Path $VHDXPath)) {
     $vmDir = Split-Path -Parent $VHDXPath
     New-Item -ItemType Directory -Force -Path $vmDir | Out-Null
     $zipFile = Join-Path $env:TEMP "openwrt-x86-64.vhdx.zip"
-    $dlUrl = "${GhProxy}${VhdxZipUrl}"
-    Write-Host "本地未找到镜像 ($VHDXPath)，正在从 GitHub 下载 OpenWrt 镜像..." -ForegroundColor Cyan
-    Write-Host "下载地址: $dlUrl" -ForegroundColor DarkGray
-    Download-WithProgress -Url $dlUrl -OutFile $zipFile -Label "OpenWrt镜像"
+    Write-Host "本地未找到镜像 ($VHDXPath)，正在下载 OpenWrt 镜像..." -ForegroundColor Cyan
+    Download-WithFallback -RawUrl $VhdxZipUrl -OutFile $zipFile -Label "OpenWrt镜像"
     Write-Host "正在解压镜像到 $vmDir ..." -ForegroundColor Cyan
     $extractTmp = Join-Path $env:TEMP "openwrt_vhdx_extract"
     if (Test-Path $extractTmp) { Remove-Item $extractTmp -Recurse -Force }
@@ -310,7 +340,7 @@ for ($i = 0; $i -lt 20; $i++) {
 
 if (-not $Ready) {
     Write-Warning "未能自动连接到 ${TargetLanIP}:22。如果该 OpenWrt 镜像未开启串口控制台，请打开 Hyper-V 虚拟机连接窗口，回车后执行："
-    Write-Host "curl -fsSL ${GhProxy}https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/init-gateway.sh | LAN_IP=$TargetLanIP GW_IP=$MainGateway sh" -ForegroundColor Yellow
+    Write-Host "curl -fsSL https://gh-proxy.com/https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/init-gateway.sh | LAN_IP=$TargetLanIP GW_IP=$MainGateway sh" -ForegroundColor Yellow
     Read-Host "在控制台配置完网络后，按回车继续自动安装 Tracer"
 }
 
@@ -318,8 +348,8 @@ if (-not $Ready) {
 Write-Host "正在宿主机下载 Tracer 安装包并推送至 $TargetLanIP ..." -ForegroundColor Cyan
 $localBin = Join-Path $env:TEMP "tracer-linux-amd64"
 $localSh  = Join-Path $env:TEMP "openwrt-install.sh"
-Download-WithProgress -Url "${GhProxy}${TracerBinUrl}" -OutFile $localBin -Label "Tracer程序"
-Download-WithProgress -Url "${GhProxy}${InstallShUrl}" -OutFile $localSh -Label "安装脚本"
+Download-WithFallback -RawUrl $TracerBinUrl -OutFile $localBin -Label "Tracer程序"
+Download-WithFallback -RawUrl $InstallShUrl -OutFile $localSh -Label "安装脚本"
 [System.IO.File]::WriteAllText($localSh, ([System.IO.File]::ReadAllText($localSh) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
 
 $sshOpts = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"

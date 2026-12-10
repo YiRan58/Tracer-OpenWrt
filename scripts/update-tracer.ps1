@@ -10,7 +10,8 @@ $ProgressPreference = 'SilentlyContinue'
 # ================= 配置参数区 =================
 $TargetLanIP  = ""                      # 留空自动尝试读取本机当前网关（若当前网关就是 OpenWrt）；也可直接填如 "192.168.1.2"
 $Arch         = "amd64"                 # 软路由架构: "amd64" (x86_64/Hyper-V) 或 "arm64"
-$GhProxy      = "https://ghfast.top/"   # 国内加速前缀，直连 GitHub 设为空 ""
+$GhProxies    = @("https://ghfast.top/", "https://gh-proxy.com/", "https://ghproxy.net/", "")
+$script:PreferredProxy = $null
 $InstallShUrl = "https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/openwrt-install.sh"
 $TracerBinUrl = "https://github.com/YiRan58/Tracer-OpenWrt/releases/latest/download/tracer-linux-$Arch"
 # ==============================================
@@ -24,7 +25,8 @@ function Download-WithProgress {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $req = [System.Net.HttpWebRequest]::Create($Url)
     $req.Method = "GET"
-    $req.Timeout = 30000
+    $req.Timeout = 8000
+    $req.ReadWriteTimeout = 15000
     $req.UserAgent = "Tracer-OpenWrt-Updater/1.0"
     $resp = $req.GetResponse()
     try {
@@ -80,6 +82,32 @@ function Download-WithProgress {
     }
 }
 
+function Download-WithFallback {
+    param(
+        [Parameter(Mandatory = $true)][string]$RawUrl,
+        [Parameter(Mandatory = $true)][string]$OutFile,
+        [string]$Label = "下载中"
+    )
+    $candidates = @()
+    if ($null -ne $script:PreferredProxy) { $candidates += $script:PreferredProxy }
+    foreach ($p in $GhProxies) { if ($candidates -notcontains $p) { $candidates += $p } }
+    $lastErr = $null
+    foreach ($proxy in $candidates) {
+        $url = "${proxy}${RawUrl}"
+        $tag = if ($proxy) { $proxy.TrimEnd('/') } else { "GitHub直连" }
+        try {
+            Download-WithProgress -Url $url -OutFile $OutFile -Label "$Label ($tag)"
+            $script:PreferredProxy = $proxy
+            return
+        } catch {
+            $lastErr = $_
+            Write-Host "`n[$tag] 下载失败，自动切换下一个源..." -ForegroundColor Yellow
+            Remove-Item $OutFile -Force -ErrorAction SilentlyContinue
+        }
+    }
+    throw "所有下载源均失败: $lastErr"
+}
+
 if (-not $TargetLanIP) {
     $DefaultRoute = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Sort-Object RouteMetric | Select-Object -First 1
@@ -101,8 +129,8 @@ Write-Host "准备更新 OpenWrt ($TargetLanIP) 上的 Tracer ($Arch)..." -Foreg
 $localBin = Join-Path $env:TEMP "tracer-linux-$Arch"
 $localSh  = Join-Path $env:TEMP "openwrt-install.sh"
 
-Download-WithProgress -Url "${GhProxy}${TracerBinUrl}" -OutFile $localBin -Label "Tracer程序"
-Download-WithProgress -Url "${GhProxy}${InstallShUrl}" -OutFile $localSh -Label "安装脚本"
+Download-WithFallback -RawUrl $TracerBinUrl -OutFile $localBin -Label "Tracer程序"
+Download-WithFallback -RawUrl $InstallShUrl -OutFile $localSh -Label "安装脚本"
 [System.IO.File]::WriteAllText($localSh, ([System.IO.File]::ReadAllText($localSh) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
 
 Write-Host "正在推送安装包到 $TargetLanIP 并重启服务..." -ForegroundColor Cyan
