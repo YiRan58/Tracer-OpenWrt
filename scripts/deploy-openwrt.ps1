@@ -133,35 +133,32 @@ function Download-WithFallback {
 }
 # ==============================================
 
+# ================= 阶段 0：事前预检（不动任何网络配置） =================
 $ErrorActionPreference = "Stop"
+Write-Host "正在执行环境预检..." -ForegroundColor Cyan
+
+$vmms = Get-Service -Name "vmms" -ErrorAction SilentlyContinue
+if (-not $vmms) {
+    Write-Error "未检测到 Hyper-V 虚拟机管理服务 (vmms)，请先在「启用或关闭 Windows 功能」中开启 Hyper-V 并重启电脑！"
+    return
+}
+if ($vmms.Status -ne 'Running') {
+    Write-Host "正在启动 Hyper-V 服务 (vmms)..." -ForegroundColor Yellow
+    Start-Service -Name "vmms"
+    Start-Sleep -Seconds 2
+}
+
+if (Get-VM -Name $VMName -ErrorAction SilentlyContinue) {
+    Write-Warning "检测到已存在虚拟机 [$VMName]，脚本终止以避免覆盖。"
+    return
+}
 
 if (-not $VHDXPath) {
     $drive = if (Test-Path "D:\") { "D:" } else { "C:" }
     $VHDXPath = "$drive\VM\openwrt.vhdx"
 }
 
-if (-not (Test-Path $VHDXPath)) {
-    $vmDir = Split-Path -Parent $VHDXPath
-    New-Item -ItemType Directory -Force -Path $vmDir | Out-Null
-    $zipFile = Join-Path $env:TEMP "openwrt-x86-64.vhdx.zip"
-    Write-Host "本地未找到镜像 ($VHDXPath)，正在下载 OpenWrt 镜像..." -ForegroundColor Cyan
-    Download-WithFallback -RawUrl $VhdxZipUrl -OutFile $zipFile -Label "OpenWrt镜像"
-    Write-Host "正在解压镜像到 $vmDir ..." -ForegroundColor Cyan
-    $extractTmp = Join-Path $env:TEMP "openwrt_vhdx_extract"
-    if (Test-Path $extractTmp) { Remove-Item $extractTmp -Recurse -Force }
-    Expand-Archive -Path $zipFile -DestinationPath $extractTmp -Force
-    $vhdxFound = Get-ChildItem -Path $extractTmp -Filter *.vhdx -Recurse | Select-Object -First 1
-    if (-not $vhdxFound) {
-        Write-Error "压缩包内未找到 .vhdx 文件！"
-        exit 1
-    }
-    Move-Item $vhdxFound.FullName $VHDXPath -Force
-    Remove-Item $zipFile, $extractTmp -Recurse -Force -ErrorAction SilentlyContinue
-    Write-Host "OpenWrt 镜像已就绪: $VHDXPath" -ForegroundColor Green
-}
-
-# 1. 自动识别物理有线网卡与当前主路由网关
-$DefaultRoute = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -AddressFamily IPv4 |
+$DefaultRoute = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -AddressFamily IPv4 -ErrorAction SilentlyContinue |
     Sort-Object RouteMetric | Select-Object -First 1
 
 if (-not $MainGateway -and $DefaultRoute) {
@@ -207,13 +204,134 @@ if (-not $NetAdapter) {
 }
 if (-not $NetAdapter) {
     Write-Error "未找到可用的物理网卡，请检查网络连接！"
-    exit 1
+    return
 }
-Write-Host "检测到物理网卡: $($NetAdapter.Name) | 主路由: $MainGateway | OpenWrt 目标 IP: $TargetLanIP" -ForegroundColor Green
+
+$existingSwitch = Get-VMSwitch -Name $SwitchName -ErrorAction SilentlyContinue
+if (-not $existingSwitch) {
+    $vmsBinding = Get-NetAdapterBinding -Name $NetAdapter.Name -ComponentID "vms_pp" -ErrorAction SilentlyContinue
+    if (-not $vmsBinding) {
+        Write-Error "物理网卡 [$($NetAdapter.Name)] 缺少 Hyper-V 可扩展虚拟交换机绑定组件 (vms_pp)，系统可能为精简版或该网卡不支持桥接，已安全中止（未修改网络）。"
+        return
+    }
+    if ($NetAdapter.InterfaceDescription -match 'RNDIS|USB|Mobile|Cellular|Bluetooth') {
+        Write-Warning "检测到当前网卡 [$($NetAdapter.Name) / $($NetAdapter.InterfaceDescription)] 疑似 USB/移动共享网卡，部分设备创建外部交换机可能失败；若失败脚本会自动回滚恢复网络。"
+    }
+}
+
+Write-Host "预检通过！网卡: $($NetAdapter.Name) | 主路由: $MainGateway | OpenWrt 目标 IP: $TargetLanIP" -ForegroundColor Green
+
+# 提前准备所有安装文件（全部在动网络之前下载完成）
+if (-not (Test-Path $VHDXPath)) {
+    $vmDir = Split-Path -Parent $VHDXPath
+    New-Item -ItemType Directory -Force -Path $vmDir | Out-Null
+    $zipFile = Join-Path $env:TEMP "openwrt-x86-64.vhdx.zip"
+    Write-Host "本地未找到镜像 ($VHDXPath)，正在下载 OpenWrt 镜像..." -ForegroundColor Cyan
+    Download-WithFallback -RawUrl $VhdxZipUrl -OutFile $zipFile -Label "OpenWrt镜像"
+    Write-Host "正在解压镜像到 $vmDir ..." -ForegroundColor Cyan
+    $extractTmp = Join-Path $env:TEMP "openwrt_vhdx_extract"
+    if (Test-Path $extractTmp) { Remove-Item $extractTmp -Recurse -Force }
+    Expand-Archive -Path $zipFile -DestinationPath $extractTmp -Force
+    $vhdxFound = Get-ChildItem -Path $extractTmp -Filter *.vhdx -Recurse | Select-Object -First 1
+    if (-not $vhdxFound) {
+        Write-Error "压缩包内未找到 .vhdx 文件！"
+        return
+    }
+    Move-Item $vhdxFound.FullName $VHDXPath -Force
+    Remove-Item $zipFile, $extractTmp -Recurse -Force -ErrorAction SilentlyContinue
+    Write-Host "OpenWrt 镜像已就绪: $VHDXPath" -ForegroundColor Green
+}
+
+$localBin = Join-Path $env:TEMP "tracer-linux-amd64"
+$localSh  = Join-Path $env:TEMP "openwrt-install.sh"
+$vmDir    = Split-Path -Parent $VHDXPath
+
+$binCandidates = @($LocalTracerBin, (Join-Path (Get-Location) "tracer-linux-amd64"), (Join-Path $vmDir "tracer-linux-amd64")) | Where-Object { $_ -and (Test-Path $_) }
+$foundBin = $binCandidates | Select-Object -First 1
+if ($foundBin) {
+    Write-Host "检测到本地自备 Tracer 安装包: $foundBin" -ForegroundColor Green
+    Copy-Item $foundBin $localBin -Force
+} else {
+    Write-Host "正在宿主机提前下载 Tracer 安装包..." -ForegroundColor Cyan
+    Download-WithFallback -RawUrl $TracerBinUrl -OutFile $localBin -Label "Tracer程序"
+}
+
+$shCandidates = @((Join-Path (Get-Location) "openwrt-install.sh"), (Join-Path $vmDir "openwrt-install.sh")) | Where-Object { $_ -and (Test-Path $_) }
+$foundSh = $shCandidates | Select-Object -First 1
+if ($foundSh) {
+    Write-Host "检测到本地安装脚本: $foundSh" -ForegroundColor Green
+    Copy-Item $foundSh $localSh -Force
+} else {
+    try {
+        Download-WithFallback -RawUrl $InstallShUrl -OutFile $localSh -Label "安装脚本"
+    } catch {
+        Write-Warning "在线获取安装脚本失败，使用内置离线安装逻辑..."
+        $fallbackSh = @'
+#!/bin/sh
+set -eu
+mkdir -p /etc/tracer
+/etc/init.d/tracer stop >/dev/null 2>&1 || true
+killall -TERM tracer >/dev/null 2>&1 || true
+sleep 1
+killall -9 tracer >/dev/null 2>&1 || true
+mv "$1" /usr/bin/tracer
+chmod +x /usr/bin/tracer
+cat << 'EOF' > /etc/init.d/tracer
+#!/bin/sh /etc/rc.common
+START=95
+STOP=10
+USE_PROCD=1
+start_service() {
+	mkdir -p /etc/tracer
+	procd_open_instance
+	procd_set_param command /bin/sh -c "cd /etc/tracer && exec /usr/bin/tracer </dev/null >/tmp/tracer.log 2>&1"
+	procd_set_param respawn ${respawn_threshold:-3600} ${respawn_timeout:-5} ${respawn_retry:-5}
+	procd_set_param term_timeout 10
+	procd_close_instance
+}
+EOF
+chmod +x /etc/init.d/tracer
+/etc/init.d/tracer enable
+/etc/init.d/tracer start
+'@
+        [System.IO.File]::WriteAllText($localSh, ($fallbackSh -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
+    }
+}
+[System.IO.File]::WriteAllText($localSh, ([System.IO.File]::ReadAllText($localSh) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
+
+# ================= 阶段 1：事务执行与自动回滚 =================
+$script:RollbackSwitch = $false
+$script:RollbackVM     = $false
+
+function Invoke-DeployRollback {
+    Write-Warning "检测到部署异常，正在自动回滚并恢复宿主机网络..."
+    $ErrorActionPreference = "Continue"
+    if ($script:RollbackVM) {
+        Stop-VM -Name $VMName -TurnOff -Force -ErrorAction SilentlyContinue
+        Remove-VM -Name $VMName -Force -ErrorAction SilentlyContinue
+    }
+    if ($script:RollbackSwitch) {
+        Remove-VMSwitch -Name $SwitchName -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 2
+        if ($NetAdapter) {
+            Disable-NetAdapter -Name $NetAdapter.Name -Confirm:$false -ErrorAction SilentlyContinue
+            Start-Sleep -Seconds 1
+            Enable-NetAdapter -Name $NetAdapter.Name -Confirm:$false -ErrorAction SilentlyContinue
+            pnputil /scan-devices 2>&1 | Out-Null
+            Enable-NetAdapterBinding -Name $NetAdapter.Name -ComponentID "ms_tcpip" -ErrorAction SilentlyContinue
+            Disable-NetAdapterBinding -Name $NetAdapter.Name -ComponentID "vms_pp" -ErrorAction SilentlyContinue
+        }
+    }
+    Remove-Item $localBin, $localSh -Force -ErrorAction SilentlyContinue
+    Write-Host "回滚完成！宿主机网络与虚拟机状态已尝试还原。" -ForegroundColor Yellow
+}
+
+try {
 
 # 2. 创建外部虚拟交换机 (Bridge) 并关闭 RSC/LSO 卸载
-if (-not (Get-VMSwitch -Name $SwitchName -ErrorAction SilentlyContinue)) {
+if (-not $existingSwitch) {
     Write-Host "正在创建外部虚拟交换机 [$SwitchName]..." -ForegroundColor Cyan
+    $script:RollbackSwitch = $true
     New-VMSwitch -Name $SwitchName -NetAdapterName $NetAdapter.Name -AllowManagementOS $true | Out-Null
     Start-Sleep -Seconds 3
 } else {
@@ -225,14 +343,9 @@ Set-VMSwitch -Name $SwitchName -EnableSoftwareRsc $false -ErrorAction SilentlyCo
 Disable-NetAdapterRsc -Name "*" -ErrorAction SilentlyContinue
 Disable-NetAdapterLso -Name "*" -ErrorAction SilentlyContinue
 
-# 3. 检查同名旧虚拟机
-if (Get-VM -Name $VMName -ErrorAction SilentlyContinue) {
-    Write-Warning "检测到已存在虚拟机 [$VMName]，脚本终止以避免覆盖。"
-    exit 1
-}
-
 # 4. 创建第二代虚拟机并绑定 COM1 串口管道用于自动注入网络配置
 Write-Host "正在创建虚拟机 [$VMName]..." -ForegroundColor Cyan
+$script:RollbackVM = $true
 New-VM -Name $VMName -MemoryStartupBytes $MemoryBytes -VHDPath $VHDXPath -Generation 2 -SwitchName $SwitchName | Out-Null
 Set-VMProcessor -VMName $VMName -Count $CPUCount
 Set-VMMemory -VMName $VMName -DynamicMemoryEnabled $false
@@ -345,64 +458,7 @@ if (-not $Ready) {
     Read-Host "在控制台配置完网络后，按回车继续自动安装 Tracer"
 }
 
-# 8. 准备 Tracer 安装包与安装脚本（优先使用本地自备文件，否则从多镜像自动下载）并推送执行
-$localBin = Join-Path $env:TEMP "tracer-linux-amd64"
-$localSh  = Join-Path $env:TEMP "openwrt-install.sh"
-$vmDir    = Split-Path -Parent $VHDXPath
-
-$binCandidates = @($LocalTracerBin, (Join-Path (Get-Location) "tracer-linux-amd64"), (Join-Path $vmDir "tracer-linux-amd64")) | Where-Object { $_ -and (Test-Path $_) }
-$foundBin = $binCandidates | Select-Object -First 1
-if ($foundBin) {
-    Write-Host "检测到本地自备 Tracer 安装包: $foundBin" -ForegroundColor Green
-    Copy-Item $foundBin $localBin -Force
-} else {
-    Write-Host "正在宿主机下载 Tracer 安装包..." -ForegroundColor Cyan
-    Download-WithFallback -RawUrl $TracerBinUrl -OutFile $localBin -Label "Tracer程序"
-}
-
-$shCandidates = @((Join-Path (Get-Location) "openwrt-install.sh"), (Join-Path $vmDir "openwrt-install.sh")) | Where-Object { $_ -and (Test-Path $_) }
-$foundSh = $shCandidates | Select-Object -First 1
-if ($foundSh) {
-    Write-Host "检测到本地安装脚本: $foundSh" -ForegroundColor Green
-    Copy-Item $foundSh $localSh -Force
-} else {
-    try {
-        Download-WithFallback -RawUrl $InstallShUrl -OutFile $localSh -Label "安装脚本"
-    } catch {
-        Write-Warning "在线获取安装脚本失败，使用内置离线安装逻辑..."
-        $fallbackSh = @'
-#!/bin/sh
-set -eu
-mkdir -p /etc/tracer
-/etc/init.d/tracer stop >/dev/null 2>&1 || true
-killall -TERM tracer >/dev/null 2>&1 || true
-sleep 1
-killall -9 tracer >/dev/null 2>&1 || true
-mv "$1" /usr/bin/tracer
-chmod +x /usr/bin/tracer
-cat << 'EOF' > /etc/init.d/tracer
-#!/bin/sh /etc/rc.common
-START=95
-STOP=10
-USE_PROCD=1
-start_service() {
-	mkdir -p /etc/tracer
-	procd_open_instance
-	procd_set_param command /bin/sh -c "cd /etc/tracer && exec /usr/bin/tracer </dev/null >/tmp/tracer.log 2>&1"
-	procd_set_param respawn ${respawn_threshold:-3600} ${respawn_timeout:-5} ${respawn_retry:-5}
-	procd_set_param term_timeout 10
-	procd_close_instance
-}
-EOF
-chmod +x /etc/init.d/tracer
-/etc/init.d/tracer enable
-/etc/init.d/tracer start
-'@
-        [System.IO.File]::WriteAllText($localSh, ($fallbackSh -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
-    }
-}
-[System.IO.File]::WriteAllText($localSh, ([System.IO.File]::ReadAllText($localSh) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
-
+# 8. 使用预检阶段准备好的安装包与安装脚本推送至 OpenWrt 执行
 $installOk = $false
 if (Get-Command ssh -ErrorAction SilentlyContinue) {
     Write-Host "正在通过 SSH 推送安装文件至 $TargetLanIP ..." -ForegroundColor Cyan
@@ -507,5 +563,12 @@ if ($installOk) {
     Write-Host "  3. SOCKS5 代理地址: ${TargetLanIP}:1200" -ForegroundColor Cyan
     Write-Host "=========================================================" -ForegroundColor Green
 } else {
-    Write-Warning "自动安装 Tracer 返回错误码 $LASTEXITCODE，请检查 SSH 连通性。"
+    Write-Warning "自动安装 Tracer 未确认就绪，请检查虚拟机网络或稍后手动访问 http://${TargetLanIP}:12700 确认。"
+}
+
+} catch {
+    Write-Host "部署出错: $_" -ForegroundColor Red
+    Invoke-DeployRollback
+} finally {
+    $ErrorActionPreference = "Continue"
 }
