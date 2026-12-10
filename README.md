@@ -41,7 +41,7 @@ curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/YiRan58/Tracer-O
 使用管理员 PowerShell 直接运行下面一条命令（内置多镜像自动切换与进度条，**连 OpenWrt 镜像都会自动下载解压，无需手动准备文件**）：
 
 ```powershell
-Set-ExecutionPolicy Bypass -Scope Process -Force; $u = "https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/deploy-openwrt.ps1"; foreach ($p in @("https://ghfast.top/","https://gh-proxy.com/","https://ghproxy.net/","")) { if (curl.exe -fsSL --connect-timeout 6 "${p}${u}" -o "$env:TEMP\d.ps1" 2>$null) { Get-Content "$env:TEMP\d.ps1" -Raw -Encoding UTF8 | iex; break } }
+$ErrorActionPreference = "Continue"; Set-ExecutionPolicy Bypass -Scope Process -Force; $u = "https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/deploy-openwrt.ps1"; foreach ($p in @("https://ghfast.top/","https://gh-proxy.com/","https://ghproxy.net/","")) { curl.exe -fsSL --connect-timeout 6 "${p}${u}" -o "$env:TEMP\d.ps1" 2>&1 | Out-Null; if ($LASTEXITCODE -eq 0) { Get-Content "$env:TEMP\d.ps1" -Raw -Encoding UTF8 | iex; break } }
 ```
 
 ### 离线 / 自备镜像和安装程序部署方法
@@ -71,7 +71,7 @@ Set-ExecutionPolicy Bypass -Scope Process -Force; .\deploy-openwrt.ps1
 在 Windows PowerShell 执行下面一条命令，即可自动下载最新版 Tracer 推送到现有 OpenWrt 并重启服务（自动保留 `/etc/tracer/` 下的卡密授权与配置，支持多镜像自动切换）：
 
 ```powershell
-Set-ExecutionPolicy Bypass -Scope Process -Force; $u = "https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/update-tracer.ps1"; foreach ($p in @("https://ghfast.top/","https://gh-proxy.com/","https://ghproxy.net/","")) { if (curl.exe -fsSL --connect-timeout 6 "${p}${u}" -o "$env:TEMP\u.ps1" 2>$null) { Get-Content "$env:TEMP\u.ps1" -Raw -Encoding UTF8 | iex; break } }
+$ErrorActionPreference = "Continue"; Set-ExecutionPolicy Bypass -Scope Process -Force; $u = "https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/update-tracer.ps1"; foreach ($p in @("https://ghfast.top/","https://gh-proxy.com/","https://ghproxy.net/","")) { curl.exe -fsSL --connect-timeout 6 "${p}${u}" -o "$env:TEMP\u.ps1" 2>&1 | Out-Null; if ($LASTEXITCODE -eq 0) { Get-Content "$env:TEMP\u.ps1" -Raw -Encoding UTF8 | iex; break } }
 ```
 
 ---
