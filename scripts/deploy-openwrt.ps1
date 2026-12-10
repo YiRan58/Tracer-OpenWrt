@@ -431,18 +431,32 @@ if (Get-Command ssh -ErrorAction SilentlyContinue) {
     New-NetFirewallRule -DisplayName $fwRuleName -Direction Inbound -Protocol TCP -LocalPort $httpPort -Action Allow -ErrorAction SilentlyContinue | Out-Null
 
     try {
-        $remoteCmd = "wget -qO /tmp/tracer-linux-amd64 http://${hostIP}:${httpPort}/tracer-linux-amd64 && wget -qO /tmp/openwrt-install.sh http://${hostIP}:${httpPort}/openwrt-install.sh && sh /tmp/openwrt-install.sh /tmp/tracer-linux-amd64 && rm -f /tmp/openwrt-install.sh /tmp/tracer-linux-amd64"
+        $remoteLines = @(
+            "",
+            "wget -qO /tmp/tracer-linux-amd64 http://${hostIP}:${httpPort}/tracer-linux-amd64",
+            "wget -qO /tmp/openwrt-install.sh http://${hostIP}:${httpPort}/openwrt-install.sh",
+            "sh /tmp/openwrt-install.sh /tmp/tracer-linux-amd64 && rm -f /tmp/openwrt-install.sh /tmp/tracer-linux-amd64"
+        )
         $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", $PipeName, [System.IO.Pipes.PipeDirection]::InOut)
         $pipe.Connect(5000)
         $writer = New-Object System.IO.StreamWriter($pipe, [System.Text.Encoding]::ASCII)
         $writer.AutoFlush = $true
-        $writer.Write("`n$remoteCmd`n")
+        foreach ($line in $remoteLines) {
+            # 分段写入防止 OpenWrt 虚拟串口 16550A FIFO 溢出丢字符
+            for ($pos = 0; $pos -lt $line.Length; $pos += 24) {
+                $len = [Math]::Min(24, $line.Length - $pos)
+                $writer.Write($line.Substring($pos, $len))
+                Start-Sleep -Milliseconds 30
+            }
+            $writer.Write("`n")
+            Start-Sleep -Milliseconds 150
+        }
         $writer.Dispose()
         $pipe.Dispose()
 
         $served = 0
         $swHttp = [System.Diagnostics.Stopwatch]::StartNew()
-        while ($served -lt 2 -and $swHttp.Elapsed.TotalSeconds -lt 30) {
+        while ($served -lt 2 -and $swHttp.Elapsed.TotalSeconds -lt 45) {
             if (-not $listener.Pending()) { Start-Sleep -Milliseconds 100; continue }
             $cli = $listener.AcceptTcpClient()
             try {
@@ -450,13 +464,15 @@ if (Get-Command ssh -ErrorAction SilentlyContinue) {
                 $sr = New-Object System.IO.StreamReader($st)
                 $reqLine = $sr.ReadLine()
                 while ($sr.ReadLine()) {}
-                $fileToSend = if ($reqLine -match '/openwrt-install\.sh') { $localSh } else { $localBin }
+                $isSh = ($reqLine -match '/openwrt-install\.sh')
+                $fileToSend = if ($isSh) { $localSh } else { $localBin }
                 $bytes = [System.IO.File]::ReadAllBytes($fileToSend)
                 $hdr = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $($bytes.Length)`r`nConnection: close`r`n`r`n")
                 $st.Write($hdr, 0, $hdr.Length)
                 $st.Write($bytes, 0, $bytes.Length)
                 $st.Flush()
                 $served++
+                Write-Host ("已通过内网 HTTP 推送: {0} ({1:N2} MB)" -f $(if ($isSh) { "openwrt-install.sh" } else { "tracer-linux-amd64" }), ($bytes.Length / 1048576.0)) -ForegroundColor Cyan
             } finally {
                 $cli.Close()
             }
