@@ -38,10 +38,19 @@ curl -fsSL https://ghfast.top/https://raw.githubusercontent.com/YiRan58/Tracer-O
 
 ## 三、 Windows Hyper-V 全自动一键部署（自动下镜像 + 建机 + 旁路网关 + Tracer）
 
-使用管理员 PowerShell 直接运行下面一条命令（**连 OpenWrt 镜像都会自动下载解压，无需手动准备文件**）：
+使用管理员 PowerShell 直接运行下面一条命令（内置多镜像自动切换与进度条，**连 OpenWrt 镜像都会自动下载解压，无需手动准备文件**）：
 
 ```powershell
-Set-ExecutionPolicy Bypass -Scope Process -Force; irm https://ghfast.top/https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/deploy-openwrt.ps1 | iex
+Set-ExecutionPolicy Bypass -Scope Process -Force; $u = "https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/deploy-openwrt.ps1"; foreach ($p in @("https://ghfast.top/","https://gh-proxy.com/","https://ghproxy.net/","")) { if (curl.exe -fsSL --connect-timeout 6 "${p}${u}" -o "$env:TEMP\d.ps1" 2>$null) { Get-Content "$env:TEMP\d.ps1" -Raw -Encoding UTF8 | iex; break } }
+```
+
+### 离线 / 自备镜像和安装程序部署方法
+如果不想走在线下载，只需提前准备好 `openwrt.vhdx` 和 `tracer-linux-amd64`（以及本仓库的 `deploy-openwrt.ps1`）：
+1. 把 OpenWrt 镜像放至 `D:\VM\openwrt.vhdx`（若无 D 盘则放 `C:\VM\openwrt.vhdx`）；
+2. 把 `tracer-linux-amd64` 放到**同一目录**（`D:\VM\tracer-linux-amd64`）或当前 PowerShell 所在目录；
+3. 管理员 PowerShell 直接执行本地脚本（全自动建机、配旁路网关并离线推入 Tracer）：
+```powershell
+Set-ExecutionPolicy Bypass -Scope Process -Force; .\deploy-openwrt.ps1
 ```
 
 脚本会自动完成：
@@ -59,10 +68,10 @@ Set-ExecutionPolicy Bypass -Scope Process -Force; irm https://ghfast.top/https:/
 
 ## 四、 一键更新已安装的 Tracer（保留配置与授权）
 
-在 Windows PowerShell 执行下面一条命令，即可自动下载最新版 Tracer 推送到现有 OpenWrt 并重启服务（自动保留 `/etc/tracer/` 下的卡密授权与配置）：
+在 Windows PowerShell 执行下面一条命令，即可自动下载最新版 Tracer 推送到现有 OpenWrt 并重启服务（自动保留 `/etc/tracer/` 下的卡密授权与配置，支持多镜像自动切换）：
 
 ```powershell
-Set-ExecutionPolicy Bypass -Scope Process -Force; irm https://ghfast.top/https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/update-tracer.ps1 | iex
+Set-ExecutionPolicy Bypass -Scope Process -Force; $u = "https://raw.githubusercontent.com/YiRan58/Tracer-OpenWrt/main/scripts/update-tracer.ps1"; foreach ($p in @("https://ghfast.top/","https://gh-proxy.com/","https://ghproxy.net/","")) { if (curl.exe -fsSL --connect-timeout 6 "${p}${u}" -o "$env:TEMP\u.ps1" 2>$null) { Get-Content "$env:TEMP\u.ps1" -Raw -Encoding UTF8 | iex; break } }
 ```
 
 ---

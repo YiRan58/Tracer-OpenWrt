@@ -86,6 +86,7 @@ function Download-WithProgress {
 $VMName       = "OpenWrt"
 $SwitchName   = "Bridge"
 $VHDXPath     = ""                      # 留空默认放到 D:\VM\openwrt.vhdx（无D盘则 C:\VM\openwrt.vhdx），不存在时自动从 GitHub 下载
+$LocalTracerBin = ""                    # 可选：指定本地 tracer-linux-amd64 路径；留空时自动检测当前目录或 VHDX 同目录
 $MemoryBytes  = 1024MB                  # 1GB 内存
 $CPUCount     = 4                       # 分配 vCPU 核数（建议 >= 2）
 
@@ -344,13 +345,65 @@ if (-not $Ready) {
     Read-Host "在控制台配置完网络后，按回车继续自动安装 Tracer"
 }
 
-# 8. 由宿主机下载安装包与安装脚本后通过 SSH 管道写入 OpenWrt 执行（兼容所有 Windows OpenSSH 版本，不依赖 scp -O 或 OpenWrt curl）
-Write-Host "正在宿主机下载 Tracer 安装包并推送至 $TargetLanIP ..." -ForegroundColor Cyan
+# 8. 准备 Tracer 安装包与安装脚本（优先使用本地自备文件，否则从多镜像自动下载）并推送执行
 $localBin = Join-Path $env:TEMP "tracer-linux-amd64"
 $localSh  = Join-Path $env:TEMP "openwrt-install.sh"
-Download-WithFallback -RawUrl $TracerBinUrl -OutFile $localBin -Label "Tracer程序"
-Download-WithFallback -RawUrl $InstallShUrl -OutFile $localSh -Label "安装脚本"
+$vmDir    = Split-Path -Parent $VHDXPath
+
+$binCandidates = @($LocalTracerBin, (Join-Path (Get-Location) "tracer-linux-amd64"), (Join-Path $vmDir "tracer-linux-amd64")) | Where-Object { $_ -and (Test-Path $_) }
+$foundBin = $binCandidates | Select-Object -First 1
+if ($foundBin) {
+    Write-Host "检测到本地自备 Tracer 安装包: $foundBin" -ForegroundColor Green
+    Copy-Item $foundBin $localBin -Force
+} else {
+    Write-Host "正在宿主机下载 Tracer 安装包..." -ForegroundColor Cyan
+    Download-WithFallback -RawUrl $TracerBinUrl -OutFile $localBin -Label "Tracer程序"
+}
+
+$shCandidates = @((Join-Path (Get-Location) "openwrt-install.sh"), (Join-Path $vmDir "openwrt-install.sh")) | Where-Object { $_ -and (Test-Path $_) }
+$foundSh = $shCandidates | Select-Object -First 1
+if ($foundSh) {
+    Write-Host "检测到本地安装脚本: $foundSh" -ForegroundColor Green
+    Copy-Item $foundSh $localSh -Force
+} else {
+    try {
+        Download-WithFallback -RawUrl $InstallShUrl -OutFile $localSh -Label "安装脚本"
+    } catch {
+        Write-Warning "在线获取安装脚本失败，使用内置离线安装逻辑..."
+        $fallbackSh = @'
+#!/bin/sh
+set -eu
+mkdir -p /etc/tracer
+/etc/init.d/tracer stop >/dev/null 2>&1 || true
+killall -TERM tracer >/dev/null 2>&1 || true
+sleep 1
+killall -9 tracer >/dev/null 2>&1 || true
+mv "$1" /usr/bin/tracer
+chmod +x /usr/bin/tracer
+cat << 'EOF' > /etc/init.d/tracer
+#!/bin/sh /etc/rc.common
+START=95
+STOP=10
+USE_PROCD=1
+start_service() {
+	mkdir -p /etc/tracer
+	procd_open_instance
+	procd_set_param command /bin/sh -c "cd /etc/tracer && exec /usr/bin/tracer </dev/null >/tmp/tracer.log 2>&1"
+	procd_set_param respawn ${respawn_threshold:-3600} ${respawn_timeout:-5} ${respawn_retry:-5}
+	procd_set_param term_timeout 10
+	procd_close_instance
+}
+EOF
+chmod +x /etc/init.d/tracer
+/etc/init.d/tracer enable
+/etc/init.d/tracer start
+'@
+        [System.IO.File]::WriteAllText($localSh, ($fallbackSh -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
+    }
+}
 [System.IO.File]::WriteAllText($localSh, ([System.IO.File]::ReadAllText($localSh) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
+
+Write-Host "正在推送安装文件至 $TargetLanIP ..." -ForegroundColor Cyan
 
 $sshOpts = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
 cmd /c "type `"$localBin`" | ssh $sshOpts root@$TargetLanIP `"cat > /tmp/tracer-linux-amd64`""
