@@ -403,18 +403,87 @@ chmod +x /etc/init.d/tracer
 }
 [System.IO.File]::WriteAllText($localSh, ([System.IO.File]::ReadAllText($localSh) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
 
-Write-Host "正在推送安装文件至 $TargetLanIP ..." -ForegroundColor Cyan
+$installOk = $false
+if (Get-Command ssh -ErrorAction SilentlyContinue) {
+    Write-Host "正在通过 SSH 推送安装文件至 $TargetLanIP ..." -ForegroundColor Cyan
+    $sshOpts = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
+    cmd /c "type `"$localBin`" | ssh $sshOpts root@$TargetLanIP `"cat > /tmp/tracer-linux-amd64`""
+    if ($LASTEXITCODE -ne 0) { Write-Error "推送二进制失败"; Remove-Item $localBin, $localSh -Force -ErrorAction SilentlyContinue; return }
+    cmd /c "type `"$localSh`" | ssh $sshOpts root@$TargetLanIP `"cat > /tmp/openwrt-install.sh`""
+    if ($LASTEXITCODE -ne 0) { Write-Error "推送安装脚本失败"; Remove-Item $localBin, $localSh -Force -ErrorAction SilentlyContinue; return }
+    Remove-Item $localBin, $localSh -Force -ErrorAction SilentlyContinue
+    ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "root@$TargetLanIP" "sh /tmp/openwrt-install.sh /tmp/tracer-linux-amd64 && rm -f /tmp/openwrt-install.sh /tmp/tracer-linux-amd64"
+    $installOk = ($LASTEXITCODE -eq 0)
+} else {
+    Write-Warning "宿主机未安装 ssh 客户端，自动切换为「临时内网 HTTP + COM1 串口」零依赖安装..."
+    $prefix = ($TargetLanIP.Split('.')[0..2] -join '.') + "."
+    $hostIP = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+        Where-Object { $_.IPAddress -like "$prefix*" } | Select-Object -First 1).IPAddress
+    if (-not $hostIP) {
+        $hostIP = (Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue |
+            Where-Object { $_.IPAddress -notmatch '^127\.|^169\.254\.' } | Select-Object -First 1).IPAddress
+    }
 
-$sshOpts = "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null"
-cmd /c "type `"$localBin`" | ssh $sshOpts root@$TargetLanIP `"cat > /tmp/tracer-linux-amd64`""
-if ($LASTEXITCODE -ne 0) { Write-Error "推送二进制失败"; return }
-cmd /c "type `"$localSh`" | ssh $sshOpts root@$TargetLanIP `"cat > /tmp/openwrt-install.sh`""
-if ($LASTEXITCODE -ne 0) { Write-Error "推送安装脚本失败"; return }
-Remove-Item $localBin, $localSh -Force -ErrorAction SilentlyContinue
+    $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Any, 0)
+    $listener.Start()
+    $httpPort = $listener.LocalEndpoint.Port
+    $fwRuleName = "TracerTempHTTP_$httpPort"
+    New-NetFirewallRule -DisplayName $fwRuleName -Direction Inbound -Protocol TCP -LocalPort $httpPort -Action Allow -ErrorAction SilentlyContinue | Out-Null
 
-ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null "root@$TargetLanIP" "sh /tmp/openwrt-install.sh /tmp/tracer-linux-amd64 && rm -f /tmp/openwrt-install.sh /tmp/tracer-linux-amd64"
+    try {
+        $remoteCmd = "wget -qO /tmp/tracer-linux-amd64 http://${hostIP}:${httpPort}/tracer-linux-amd64 && wget -qO /tmp/openwrt-install.sh http://${hostIP}:${httpPort}/openwrt-install.sh && sh /tmp/openwrt-install.sh /tmp/tracer-linux-amd64 && rm -f /tmp/openwrt-install.sh /tmp/tracer-linux-amd64"
+        $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", $PipeName, [System.IO.Pipes.PipeDirection]::InOut)
+        $pipe.Connect(5000)
+        $writer = New-Object System.IO.StreamWriter($pipe, [System.Text.Encoding]::ASCII)
+        $writer.AutoFlush = $true
+        $writer.Write("`n$remoteCmd`n")
+        $writer.Dispose()
+        $pipe.Dispose()
 
-if ($LASTEXITCODE -eq 0) {
+        $served = 0
+        $swHttp = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($served -lt 2 -and $swHttp.Elapsed.TotalSeconds -lt 30) {
+            if (-not $listener.Pending()) { Start-Sleep -Milliseconds 100; continue }
+            $cli = $listener.AcceptTcpClient()
+            try {
+                $st = $cli.GetStream()
+                $sr = New-Object System.IO.StreamReader($st)
+                $reqLine = $sr.ReadLine()
+                while ($sr.ReadLine()) {}
+                $fileToSend = if ($reqLine -match '/openwrt-install\.sh') { $localSh } else { $localBin }
+                $bytes = [System.IO.File]::ReadAllBytes($fileToSend)
+                $hdr = [Text.Encoding]::ASCII.GetBytes("HTTP/1.1 200 OK`r`nContent-Length: $($bytes.Length)`r`nConnection: close`r`n`r`n")
+                $st.Write($hdr, 0, $hdr.Length)
+                $st.Write($bytes, 0, $bytes.Length)
+                $st.Flush()
+                $served++
+            } finally {
+                $cli.Close()
+            }
+        }
+    } finally {
+        $listener.Stop()
+        Remove-NetFirewallRule -DisplayName $fwRuleName -ErrorAction SilentlyContinue
+        Remove-Item $localBin, $localSh -Force -ErrorAction SilentlyContinue
+    }
+
+    Write-Host "等待 Tracer Web UI (${TargetLanIP}:12700) 启动..." -ForegroundColor Cyan
+    for ($i = 0; $i -lt 20; $i++) {
+        try {
+            $t = New-Object System.Net.Sockets.TcpClient
+            $ar = $t.BeginConnect($TargetLanIP, 12700, $null, $null)
+            if ($ar.AsyncWaitHandle.WaitOne(1000) -and $t.Connected) {
+                $t.Close()
+                $installOk = $true
+                break
+            }
+            $t.Close()
+        } catch {}
+        Start-Sleep -Seconds 1
+    }
+}
+
+if ($installOk) {
     Write-Host "`n=========================================================" -ForegroundColor Green
     Write-Host "  Hyper-V OpenWrt + Tracer 一键部署完成！" -ForegroundColor Green
     Write-Host "  1. 请手动将本机网卡默认网关与 DNS 改为: $TargetLanIP" -ForegroundColor Yellow
