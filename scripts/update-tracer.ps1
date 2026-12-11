@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     一键更新已部署 OpenWrt 上的 Tracer 到最新版本（保留授权与所有配置）
 .EXAMPLE
@@ -108,6 +108,25 @@ function Download-WithFallback {
     throw "所有下载源均失败: $lastErr"
 }
 
+function Find-LocalFile {
+    param(
+        [Parameter(Mandatory = $true)][string[]]$FileNames
+    )
+    $searchDirs = @((Get-Location).Path)
+    if ($PSScriptRoot -and ($searchDirs -notcontains $PSScriptRoot)) {
+        $searchDirs += $PSScriptRoot
+    }
+    foreach ($dir in $searchDirs) {
+        foreach ($name in $FileNames) {
+            $candidate = Join-Path $dir $name
+            if ((Test-Path -LiteralPath $candidate -PathType Leaf) -and ((Get-Item -LiteralPath $candidate).Length -gt 0)) {
+                return $candidate
+            }
+        }
+    }
+    return $null
+}
+
 if (-not $TargetLanIP) {
     $DefaultRoute = Get-NetRoute -DestinationPrefix "0.0.0.0/0" -AddressFamily IPv4 -ErrorAction SilentlyContinue |
         Sort-Object RouteMetric | Select-Object -First 1
@@ -129,8 +148,21 @@ Write-Host "准备更新 OpenWrt ($TargetLanIP) 上的 Tracer ($Arch)..." -Foreg
 $localBin = Join-Path $env:TEMP "tracer-linux-$Arch"
 $localSh  = Join-Path $env:TEMP "openwrt-install.sh"
 
-Download-WithFallback -RawUrl $TracerBinUrl -OutFile $localBin -Label "Tracer程序"
-Download-WithFallback -RawUrl $InstallShUrl -OutFile $localSh -Label "安装脚本"
+$foundBin = Find-LocalFile -FileNames @("tracer-linux-$Arch", "tracer")
+if ($foundBin) {
+    Write-Host "使用本地 Tracer 程序: $foundBin" -ForegroundColor Green
+    Copy-Item -LiteralPath $foundBin -Destination $localBin -Force
+} else {
+    Download-WithFallback -RawUrl $TracerBinUrl -OutFile $localBin -Label "Tracer程序"
+}
+
+$foundSh = Find-LocalFile -FileNames @("openwrt-install.sh")
+if ($foundSh) {
+    Write-Host "使用本地安装脚本: $foundSh" -ForegroundColor Green
+    Copy-Item -LiteralPath $foundSh -Destination $localSh -Force
+} else {
+    Download-WithFallback -RawUrl $InstallShUrl -OutFile $localSh -Label "安装脚本"
+}
 [System.IO.File]::WriteAllText($localSh, ([System.IO.File]::ReadAllText($localSh) -replace "`r`n", "`n"), [System.Text.UTF8Encoding]::new($false))
 
 Write-Host "正在推送安装包到 $TargetLanIP 并重启服务..." -ForegroundColor Cyan
