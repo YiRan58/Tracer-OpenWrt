@@ -22,10 +22,15 @@ for d in $DNS_SERVERS; do
 done
 uci commit network
 
-# 2. 关闭 DHCP 服务避免与主路由冲突
+# 2. 关闭 DHCP 与 IPv6 RA/DHCPv6 服务避免与主路由冲突
 uci set dhcp.lan.ignore='1'
+uci set dhcp.lan.ra='disabled' >/dev/null 2>&1 || true
+uci set dhcp.lan.dhcpv6='disabled' >/dev/null 2>&1 || true
+uci set dhcp.lan.ndp='disabled' >/dev/null 2>&1 || true
 uci set dhcp.@dnsmasq[0].rebind_protection='0' >/dev/null 2>&1 || true
 uci commit dhcp
+/etc/init.d/odhcpd stop >/dev/null 2>&1 || true
+/etc/init.d/odhcpd disable >/dev/null 2>&1 || true
 
 # 3. 调整旁路网关防火墙（防丢包、禁用流加速以免影响透明代理）
 uci set firewall.@defaults[0].synflood_protect='0'

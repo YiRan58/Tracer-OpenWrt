@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Windows Hyper-V 一键部署 OpenWrt 旁路网关并自动安装 Tracer
 .EXAMPLE
@@ -342,6 +342,8 @@ Write-Host "正在优化网络卸载参数 (禁用 SoftwareRsc / RSC / LSO)..." 
 Set-VMSwitch -Name $SwitchName -EnableSoftwareRsc $false -ErrorAction SilentlyContinue
 Disable-NetAdapterRsc -Name "*" -ErrorAction SilentlyContinue
 Disable-NetAdapterLso -Name "*" -ErrorAction SilentlyContinue
+Write-Host "正在禁用虚拟交换机网卡 IPv6 (避免主路由 IPv6 DNS/网关抢占旁路)..." -ForegroundColor Cyan
+Disable-NetAdapterBinding -Name "vEthernet ($SwitchName)" -ComponentID "ms_tcpip6" -ErrorAction SilentlyContinue
 
 # 4. 创建第二代虚拟机并绑定 COM1 串口管道用于自动注入网络配置
 Write-Host "正在创建虚拟机 [$VMName]..." -ForegroundColor Cyan
@@ -397,8 +399,13 @@ uci delete network.lan.dns >/dev/null 2>&1 || true
 for d in $DnsServers; do uci add_list network.lan.dns="`$d"; done
 uci commit network
 uci set dhcp.lan.ignore='1'
+uci set dhcp.lan.ra='disabled' >/dev/null 2>&1 || true
+uci set dhcp.lan.dhcpv6='disabled' >/dev/null 2>&1 || true
+uci set dhcp.lan.ndp='disabled' >/dev/null 2>&1 || true
 uci set dhcp.@dnsmasq[0].rebind_protection='0' >/dev/null 2>&1 || true
 uci commit dhcp
+/etc/init.d/odhcpd stop >/dev/null 2>&1 || true
+/etc/init.d/odhcpd disable >/dev/null 2>&1 || true
 uci set firewall.@defaults[0].synflood_protect='0'
 uci set firewall.@defaults[0].flow_offloading='0' >/dev/null 2>&1 || true
 uci set firewall.@defaults[0].flow_offloading_hw='0' >/dev/null 2>&1 || true

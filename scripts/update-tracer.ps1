@@ -180,3 +180,15 @@ if ($LASTEXITCODE -eq 0) {
 } else {
     Write-Warning "更新返回错误码 $LASTEXITCODE，请检查 SSH 连通性或密码。"
 }
+
+# 若宿主机存在 Hyper-V Bridge 虚拟网卡且开启了 IPv6，自动关闭 ms_tcpip6 避免 IPv6 DNS/网关抢占旁路
+$bridgeV6 = Get-NetAdapterBinding -Name "vEthernet (Bridge)" -ComponentID "ms_tcpip6" -ErrorAction SilentlyContinue
+if ($bridgeV6 -and $bridgeV6.Enabled) {
+    $isAdmin = ([Security.Principal.WindowsPrincipal] [Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if ($isAdmin) {
+        Disable-NetAdapterBinding -Name "vEthernet (Bridge)" -ComponentID "ms_tcpip6" -ErrorAction SilentlyContinue
+        Write-Host "已自动禁用 vEthernet (Bridge) 的 IPv6，避免主路由 IPv6 DNS/网关抢占旁路。" -ForegroundColor Green
+    } else {
+        Write-Warning "检测到 vEthernet (Bridge) 开启了 IPv6，可能导致旁路卡顿；请以管理员身份运行本脚本或手动在网卡属性中取消勾选 IPv6。"
+    }
+}
